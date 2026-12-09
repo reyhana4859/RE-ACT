@@ -1,4 +1,4 @@
-"""Evaluation and history routes for simulated recovery actions."""
+"""Evaluation, history, and Phase 5 recovery routes."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
@@ -13,10 +13,38 @@ from app.schemas.entities import (
     RecoveryActionListResponse,
     RecoveryActionRequest,
 )
+from app.schemas.recovery import RecoveryRequest
+from app.services.recovery_manager import RecoveryManager
 from app.services.recovery_service import RecoveryActionService
 from app.services.safety_policy import RecoveryLimits
 
 router = APIRouter()
+
+
+@router.post(
+    "/incidents/{incident_id}/recover",
+    status_code=200,
+    summary="Run safe, simulated Phase 5 recovery",
+)
+def recover_incident(
+    incident_id: str,
+    body: RecoveryRequest,
+    app_request: Request,
+    session: Session = Depends(get_db),
+) -> dict:
+    incident = session.get(IncidentRow, incident_id)
+    if incident is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Incident '{incident_id}' was not found.",
+        )
+
+    manager = RecoveryManager(session)
+    return manager.recover(
+        incident,
+        input_data=body.input_data,
+        workflow_state=body.workflow_state,
+    )
 
 
 @router.post(
@@ -33,7 +61,10 @@ def evaluate_recovery_action(
 ) -> RecoveryActionEvaluation:
     """Always apply policy before a low-risk simulated action can execute."""
     limits: RecoveryLimits = app_request.app.state.recovery_limits
-    return RecoveryActionService(session, limits=limits).evaluate(incident_id, request.action_type)
+    return RecoveryActionService(session, limits=limits).evaluate(
+        incident_id,
+        request.action_type,
+    )
 
 
 @router.get(
@@ -48,16 +79,28 @@ def list_recovery_actions(
     session: Session = Depends(get_db),
 ) -> RecoveryActionListResponse:
     if session.get(IncidentRow, incident_id) is None:
-        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' was not found.")
-    statement = select(RecoveryActionRow).where(RecoveryActionRow.incident_id == incident_id)
-    count_statement = select(func.count()).select_from(RecoveryActionRow).where(
+        raise HTTPException(
+            status_code=404,
+            detail=f"Incident '{incident_id}' was not found.",
+        )
+
+    statement = select(RecoveryActionRow).where(
         RecoveryActionRow.incident_id == incident_id
     )
+    count_statement = (
+        select(func.count())
+        .select_from(RecoveryActionRow)
+        .where(RecoveryActionRow.incident_id == incident_id)
+    )
     rows = session.scalars(
-        statement.order_by(RecoveryActionRow.created_at.desc(), RecoveryActionRow.id)
+        statement.order_by(
+            RecoveryActionRow.created_at.desc(),
+            RecoveryActionRow.id,
+        )
         .offset(offset)
         .limit(limit)
     ).all()
+
     return RecoveryActionListResponse(
         items=[RecoveryAction.model_validate(row) for row in rows],
         total=session.scalar(count_statement) or 0,
