@@ -60,7 +60,13 @@ class RecoveryActionService:
         self.limits = limits or configured_limits()
         self.policy = policy or SafetyPolicyEngine()
 
-    def evaluate(self, incident_id: str, action_type: str) -> RecoveryActionEvaluation:
+    def evaluate(
+        self,
+        incident_id: str,
+        action_type: str,
+        *,
+        execute_allowed: bool = True,
+    ) -> RecoveryActionEvaluation:
         incident = self.session.get(IncidentRow, incident_id)
         if incident is None:
             raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' was not found.")
@@ -96,14 +102,21 @@ class RecoveryActionService:
             now=now,
             limits=self.limits,
         )
+        should_execute = execute_allowed and evaluation.decision is SafetyDecision.ALLOWED
         status = {
-            SafetyDecision.ALLOWED: RecoveryActionStatus.SUCCEEDED,
+            SafetyDecision.ALLOWED: (
+                RecoveryActionStatus.SUCCEEDED if should_execute else RecoveryActionStatus.PENDING
+            ),
             SafetyDecision.BLOCKED: RecoveryActionStatus.BLOCKED,
             SafetyDecision.PENDING_APPROVAL: RecoveryActionStatus.PENDING_APPROVAL,
         }[evaluation.decision]
         result = ""
         if evaluation.decision is SafetyDecision.ALLOWED:
-            result = simulate_action(proposed)
+            result = (
+                simulate_action(proposed)
+                if should_execute
+                else "Recommendation passed safety policy; it was not executed in this phase."
+            )
         elif evaluation.decision is SafetyDecision.PENDING_APPROVAL:
             result = "Waiting for human approval; action has not been executed."
 
@@ -116,7 +129,7 @@ class RecoveryActionService:
             decision=evaluation.decision.value,
             reason=evaluation.reason,
             created_at=now,
-            executed_at=now if evaluation.decision is SafetyDecision.ALLOWED else None,
+            executed_at=now if should_execute else None,
         )
         approval: ApprovalRow | None = None
         try:
@@ -146,7 +159,7 @@ class RecoveryActionService:
                 },
                 created_at=now,
             )
-            if evaluation.decision is SafetyDecision.ALLOWED:
+            if should_execute:
                 self._audit(
                     incident_id=incident_id,
                     event_type="recovery.simulated_execution",

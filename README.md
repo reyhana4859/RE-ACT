@@ -131,3 +131,69 @@ Invoke-RestMethod "http://127.0.0.1:8000/safety/audit?incident_id=$incidentId"
 ```
 
 Approval decisions are single-use. Repeating an approve/reject request returns HTTP 409. Approval and execution events are saved in the same SQLite audit table as Phase 2 events, and approvals and action decisions use additive SQLite migrations.
+
+## Phase 4: AI diagnosis engine
+
+The diagnosis API gathers the incident type/status, bounded workflow audit history, error messages, failed-service hints, and prior recovery attempts. `backend/app/services/incident_investigator.py` builds the investigation context; `log_sanitizer.py` masks common credential fields, bearer tokens, URL passwords, and email addresses before context leaves the application.
+
+`backend/app/services/gemini_diagnosis.py` uses Google's official `google-genai` Python SDK with a configurable model and request timeout. Gemini receives a Pydantic response schema and its JSON is validated again locally. The API key is loaded from `GEMINI_API_KEY`; it is never returned or included in log messages. No tools or action-execution functions are passed to the model.
+
+If the key is absent, Gemini times out, returns invalid data, or raises an API/provider error, `rule_based_diagnosis.py` classifies known signatures and creates the same validated diagnosis structure offline. The response identifies `GEMINI` or `RULE_BASED_FALLBACK`. Diagnoses are hypotheses, not verified causes.
+
+Every recommended action is submitted to the Phase 3 policy engine. This diagnosis endpoint uses policy validation with execution disabled: LOW risk recommendations are recorded as allowed but remain unexecuted; MEDIUM risk recommendations create a pending human approval; unknown, destructive, incompatible, or HIGH risk recommendations are blocked. Existing Phase 3 approval routes retain their behavior.
+
+### Gemini configuration
+
+Copy `backend/.env.example` to `backend/.env`, then set:
+
+```dotenv
+GEMINI_API_KEY=your-google-ai-studio-key
+GEMINI_MODEL=gemini-3.8-flash
+GEMINI_TIMEOUT_SECONDS=10
+```
+
+Keep `.env` local and do not commit the key. `GEMINI_MODEL` and timeout can be changed without code edits. The app continues to work when `GEMINI_API_KEY` is empty.
+
+### Diagnosis API examples
+
+Diagnose an incident (created first by `POST /workflows/simulate`):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/diagnose"
+Invoke-RestMethod "http://127.0.0.1:8000/incidents/$incidentId/diagnosis"
+```
+
+Example `POST /incidents/{incident_id}/diagnose` response (IDs and timestamps vary):
+
+```json
+{
+  "diagnosis": {
+    "incident_id": "<incident-id>",
+    "failure_category": "TIMEOUT",
+    "root_cause": "A workflow dependency likely did not respond within its simulated timeout.",
+    "evidence": ["Simulated inventory service exceeded its configured timeout."],
+    "confidence_score": 88,
+    "recommended_action": "RETRY_WORKFLOW",
+    "explanation": "The evidence suggests a likely timeout; this is not verified truth.",
+    "requires_human_review": false,
+    "provider": "RULE_BASED_FALLBACK",
+    "diagnosed_at": "<timestamp>"
+  },
+  "recommendation_safety": {
+    "recovery_action": {
+      "action_type": "RETRY_WORKFLOW",
+      "risk_level": "LOW",
+      "decision": "ALLOWED",
+      "status": "pending",
+      "executed_at": null
+    },
+    "approval": null
+  }
+}
+```
+
+The diagnosis and `incident.diagnosed` audit event are stored in the existing `incidents.diagnosis` JSON field and `audit_entries` table. No schema migration is needed for this phase; Phase 2's diagnosis JSON column is reused. Use `GET /incidents/{incident_id}/diagnosis` to read the stored Phase 4 diagnosis. A missing or older Phase 2-only diagnosis returns HTTP 404 on that endpoint, while remaining available through `GET /incidents/{incident_id}`.
+
+### Test the backend
+
+From `backend/`, run `python -m pytest -q`. Gemini tests use mock SDK clients and do not require an API key or make billable requests. Existing Phase 1–3 API and safety tests run in the same suite.

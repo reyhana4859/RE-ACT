@@ -100,7 +100,8 @@ class Incident(EntityModel):
     severity: IncidentSeverity
     status: IncidentStatus
     scenario: str
-    diagnosis: Diagnosis | None = None
+    # Phase 2 diagnoses and Phase 4 investigation records share the same JSON column.
+    diagnosis: Diagnosis | dict[str, Any] | None = None
 
 
 class Workflow(EntityModel):
