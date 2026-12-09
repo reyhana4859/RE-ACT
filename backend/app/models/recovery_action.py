@@ -17,4 +17,8 @@ class RecoveryAction(Base):
     action_type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
     result: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(10), default="LOW", nullable=False)
+    decision: Mapped[str] = mapped_column(String(30), default="ALLOWED", nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

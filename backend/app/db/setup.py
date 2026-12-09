@@ -1,8 +1,9 @@
-"""Create tables and add Phase 2 columns to an existing local SQLite database."""
+"""Create tables and add compatible Phase 2/3 columns to local SQLite databases."""
 
 from sqlalchemy import Engine
 
 from app.db.base import Base
+from app.models import Approval, AuditEntry, Incident, RecoveryAction, Workflow  # noqa: F401
 
 # SQLite's CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
 # These small additive migrations keep databases created during Phase 1 usable.
@@ -14,6 +15,12 @@ SQLITE_COLUMNS = {
     "audit_entries": {
         "incident_id": "VARCHAR(36)",
         "event_data": "JSON NOT NULL DEFAULT '{}'",
+    },
+    "recovery_actions": {
+        "risk_level": "VARCHAR(10) NOT NULL DEFAULT 'LOW'",
+        "decision": "VARCHAR(30) NOT NULL DEFAULT 'ALLOWED'",
+        "reason": "TEXT NOT NULL DEFAULT ''",
+        "executed_at": "DATETIME",
     },
 }
 

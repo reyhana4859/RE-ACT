@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class IncidentStatus(str, Enum):
@@ -38,9 +38,24 @@ class WorkflowStatus(str, Enum):
 
 class RecoveryActionStatus(str, Enum):
     PENDING = "pending"
+    PENDING_APPROVAL = "pending_approval"
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    BLOCKED = "blocked"
+    REJECTED = "rejected"
+
+
+class RiskLevel(str, Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+class SafetyDecision(str, Enum):
+    ALLOWED = "ALLOWED"
+    BLOCKED = "BLOCKED"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
 
 
 class DiagnosisCategory(str, Enum):
@@ -120,6 +135,97 @@ class RecoveryAction(EntityModel):
     action_type: str
     status: RecoveryActionStatus
     result: str
+    risk_level: RiskLevel
+    decision: SafetyDecision
+    reason: str
+    executed_at: datetime | None = None
+
+
+class ApprovalStatus(str, Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class Approval(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    incident_id: str
+    recovery_action_id: str
+    status: ApprovalStatus
+    requested_at: datetime
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    note: str = ""
+
+
+class ApprovalDecisionRequest(BaseModel):
+    actor: str = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("actor")
+    @classmethod
+    def actor_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("actor must not be blank")
+        return value
+
+
+class RecoveryActionRequest(BaseModel):
+    """Candidate action string; unknown actions are accepted for safe blocking."""
+
+    model_config = ConfigDict(extra="forbid")
+    action_type: str = Field(min_length=1, max_length=100)
+
+    @field_validator("action_type")
+    @classmethod
+    def action_type_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip().upper()
+        if not value:
+            raise ValueError("action_type must not be blank")
+        return value
+
+
+class RecoveryActionEvaluation(BaseModel):
+    recovery_action: RecoveryAction
+    approval: Approval | None = None
+
+
+class SafetyAuditRecord(BaseModel):
+    id: str
+    incident_id: str
+    proposed_action: str
+    risk_level: RiskLevel
+    decision: SafetyDecision
+    reason: str
+    timestamp: datetime
+    actor: str
+
+
+class SafetyAuditListResponse(BaseModel):
+    items: list[SafetyAuditRecord]
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1, le=100)
+    offset: int = Field(ge=0)
+
+
+class ApprovalListResponse(BaseModel):
+    items: list[Approval]
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1, le=100)
+    offset: int = Field(ge=0)
+
+
+class RecoveryActionListResponse(BaseModel):
+    items: list[RecoveryAction]
+    total: int = Field(ge=0)
+
+
+class ApprovalDecisionResponse(BaseModel):
+    approval: Approval
+    recovery_action: RecoveryAction
 
 
 class IncidentListResponse(BaseModel):

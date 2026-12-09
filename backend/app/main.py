@@ -5,15 +5,20 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import Engine
 
-from app.api.routes import health, incidents, workflows
+from app.api.routes import approvals, health, incidents, recovery_actions, safety_audit, workflows
 from app.core.config import settings
 from app.db.session import engine
 from app.db.setup import initialize_database
 from app.core.errors import register_exception_handlers
 from app.models import AuditEntry, Incident, RecoveryAction, Workflow  # noqa: F401
+from app.services.recovery_service import configured_limits
+from app.services.safety_policy import RecoveryLimits
 
 
-def create_app(database_engine: Engine = engine) -> FastAPI:
+def create_app(
+    database_engine: Engine = engine,
+    recovery_limits: RecoveryLimits | None = None,
+) -> FastAPI:
     """Build an API application, optionally bound to an isolated test database."""
 
     @asynccontextmanager
@@ -28,9 +33,13 @@ def create_app(database_engine: Engine = engine) -> FastAPI:
         lifespan=lifespan,
     )
     register_exception_handlers(application)
+    application.state.recovery_limits = recovery_limits or configured_limits()
     application.include_router(health.router, tags=["health"])
     application.include_router(workflows.router, tags=["workflows"])
     application.include_router(incidents.router, tags=["incidents"])
+    application.include_router(recovery_actions.router, tags=["recovery actions"])
+    application.include_router(approvals.router, tags=["approvals"])
+    application.include_router(safety_audit.router, tags=["safety audit"])
 
     @application.get("/", tags=["root"])
     def root() -> dict[str, str]:
