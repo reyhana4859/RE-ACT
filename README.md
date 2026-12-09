@@ -197,3 +197,26 @@ The diagnosis and `incident.diagnosed` audit event are stored in the existing `i
 ### Test the backend
 
 From `backend/`, run `python -m pytest -q`. Gemini tests use mock SDK clients and do not require an API key or make billable requests. Existing Phase 1–3 API and safety tests run in the same suite.
+## Phase 5: simulated recovery
+
+`POST /incidents/{incident_id}/recover` runs the recovery manager for an incident. Recovery is simulated locally; it does not contact production services or change real workflow data.
+
+For a timeout incident:
+
+```powershell
+$simulation = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/simulate' -ContentType 'application/json' -Body '{"scenario":"inventory_timeout"}'
+$incidentId = $simulation.incident.id
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/recover" -ContentType 'application/json' -Body '{}'
+```
+
+For an invalid-input incident, provide the simulated payload to preview supported corrections:
+
+```powershell
+$simulation = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/simulate' -ContentType 'application/json' -Body '{"scenario":"invalid_input"}'
+$incidentId = $simulation.incident.id
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/recover" -ContentType 'application/json' -Body '{"input_data":{"sku":" sku-100 ","quantity":"2"}}'
+```
+
+Input-correction and workflow-reset previews do not modify the supplied data or state. Medium-risk actions remain pending human approval.
+
+List recovery actions with `GET /incidents/{incident_id}/recovery-actions`. To see recovery execution and preview audit events, retrieve the incident with `GET /incidents/{incident_id}`.
