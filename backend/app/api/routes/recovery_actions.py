@@ -39,7 +39,10 @@ def recover_incident(
             detail=f"Incident '{incident_id}' was not found.",
         )
 
-    manager = RecoveryManager(session)
+    manager = RecoveryManager(
+        session,
+        limits=app_request.app.state.recovery_limits,
+    )
     return manager.recover(
         incident,
         input_data=body.input_data,

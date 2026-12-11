@@ -220,3 +220,48 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId
 Input-correction and workflow-reset previews do not modify the supplied data or state. Medium-risk actions remain pending human approval.
 
 List recovery actions with `GET /incidents/{incident_id}/recovery-actions`. To see recovery execution and preview audit events, retrieve the incident with `GET /incidents/{incident_id}`.
+
+## Phase 6: workflow orchestration
+
+`POST /workflows/orchestrate` runs the complete simulated pipeline:
+
+1. **Detect** a simulated workflow failure and create an incident.
+2. **Diagnose** the incident with the configured Gemini provider or the offline rule-based fallback.
+3. **Recover** through the Phase 5 manager and safety policy.
+4. **Verify** a separate persisted post-recovery workflow attempt; a recovery response alone does not prove resolution.
+
+Example:
+
+```powershell
+$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/orchestrate' -ContentType 'application/json' -Body '{"scenario":"inventory_timeout"}'
+$result | ConvertTo-Json -Depth 10
+```
+
+The response contains the workflow run, incident, diagnosis, recovery result, verification result, and audit entries. An incident is marked resolved only when the Phase 5 execution audit and a separate persisted post-recovery workflow attempt both confirm success.
+
+If recovery needs human approval, verification returns `AWAITING_APPROVAL` and the incident remains open. A failed or blocked recovery returns `FAILED` verification and also leaves the incident open. Input-correction and workflow-reset results are previews; they do not modify stored input or workflow state.
+
+Optional `input_data` and `workflow_state` fields can be provided for recovery previews. For example:
+
+```powershell
+$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/orchestrate' -ContentType 'application/json' -Body '{"scenario":"invalid_input","input_data":{"sku":" sku-100 ","quantity":"2"}}'
+$result.verification
+$result.recovery.tool_preview
+```
+
+For an incident that already exists, use POST /orchestrator/incidents/{incident_id}/execute. Read its saved lifecycle with GET /orchestrator/incidents/{incident_id}/status and GET /orchestrator/incidents/{incident_id}/history. The execute request may include the Phase 5 input_data and workflow_state fields. Malformed incident IDs return 422, unknown incidents return 404, and duplicate executions return 409. Stage transitions are stored in SQLite.
+
+PowerShell example for an existing incident:
+
+```powershell
+$simulation = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/workflows/simulate" -ContentType "application/json" -Body '{"scenario":"inventory_timeout"}'
+$incidentId = $simulation.incident.id
+$result = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/execute" -ContentType "application/json" -Body "{}"
+$result | ConvertTo-Json -Depth 8
+Invoke-RestMethod "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/status"
+Invoke-RestMethod "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/history"
+```
+
+Runs awaiting approval return HTTP 202 with an approval ID. Approve through the existing /approvals/{approval_id}/approve endpoint, then call execute again to resume verification without repeating diagnosis or recovery.
+
+The endpoints are local simulation only. They do not contact production workflows or services.

@@ -1,13 +1,16 @@
 """Deterministic workflow failures and SQLite incident/audit persistence."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.audit_entry import AuditEntry as AuditEntryRow
 from app.models.incident import Incident as IncidentRow
+from app.models.workflow_execution import WorkflowExecution
 from app.schemas.entities import (
     AuditEntry,
     Diagnosis,
@@ -22,6 +25,19 @@ from app.schemas.entities import (
 from app.schemas.workflows import WorkflowSimulationRequest, WorkflowSimulationResponse
 
 MAX_REPEATED_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class RecoveryRunResult:
+    """Outcome of one bounded workflow execution after recovery."""
+
+    attempted: bool
+    workflow_execution_id: str | None
+    previous_status: str | None
+    workflow_status: str | None
+    attempt_count: int | None
+    resolved: bool
+    reason: str
 
 
 class SimulatedInventoryPayload(BaseModel):
@@ -76,6 +92,7 @@ class WorkflowSimulator:
                 "Simulated inventory service timeout.",
                 {"attempt": 1, "error_type": "SimulatedTimeoutError"},
             )
+            last_error = "Simulated inventory service timeout."
         elif request.scenario is FailureScenario.INVALID_INPUT:
             attempt_count = 1
             severity = IncidentSeverity.MEDIUM
@@ -102,6 +119,7 @@ class WorkflowSimulator:
                 "The simulated input failed Pydantic validation.",
                 {"errors": validation_messages},
             )
+            last_error = "The simulated input failed Pydantic validation."
         else:
             attempt_count = MAX_REPEATED_ATTEMPTS
             severity = IncidentSeverity.CRITICAL
@@ -123,6 +141,7 @@ class WorkflowSimulator:
                     "Simulated workflow attempt failed.",
                     {"attempt": attempt, "error_type": "SimulatedWorkflowError"},
                 )
+            last_error = "The simulated workflow failed on all attempts."
 
         completed_at = datetime.now(timezone.utc)
         incident_row = IncidentRow(
@@ -137,6 +156,19 @@ class WorkflowSimulator:
         try:
             self.session.add(incident_row)
             self.session.flush()
+            self.session.add(
+                WorkflowExecution(
+                    id=workflow_id,
+                    incident_id=incident_row.id,
+                    name=request.workflow_name,
+                    scenario=request.scenario.value,
+                    status=WorkflowStatus.FAILED.value,
+                    attempt_count=attempt_count,
+                    last_error=last_error,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                )
+            )
             for audit_row in audit_rows:
                 audit_row.incident_id = incident_row.id
             audit_rows.extend(
@@ -181,4 +213,125 @@ class WorkflowSimulator:
             incident=Incident.model_validate(incident_row),
             diagnosis=diagnosis,
             audit_entries=[AuditEntry.model_validate(row) for row in audit_rows],
+        )
+
+    def run_after_recovery(self, incident_id: str, action_type: str) -> RecoveryRunResult:
+        """Run one local workflow attempt and persist its actual simulated state.
+
+        Only a retry following the one-time inventory timeout has a modeled
+        successful outcome. The repeated-failure scenario remains failed. Other
+        recovery actions do not alter workflow state because Phase 5 only previews
+        those effects.
+        """
+        execution = self.session.scalars(
+            select(WorkflowExecution)
+            .where(WorkflowExecution.incident_id == incident_id)
+            .order_by(WorkflowExecution.completed_at.desc(), WorkflowExecution.id.desc())
+            .limit(1)
+        ).first()
+        if execution is None:
+            return RecoveryRunResult(
+                attempted=False,
+                workflow_execution_id=None,
+                previous_status=None,
+                workflow_status=None,
+                attempt_count=None,
+                resolved=False,
+                reason="No persisted workflow run is available to execute.",
+            )
+
+        previous_status = execution.status
+        if execution.status.casefold() == WorkflowStatus.SUCCEEDED.value:
+            return RecoveryRunResult(
+                attempted=False,
+                workflow_execution_id=execution.id,
+                previous_status=previous_status,
+                workflow_status=execution.status,
+                attempt_count=execution.attempt_count,
+                resolved=not bool((execution.last_error or "").strip()),
+                reason="The persisted workflow is already complete; no second run was started.",
+            )
+
+        if execution.recovery_attempt_count >= 1:
+            return RecoveryRunResult(
+                attempted=False,
+                workflow_execution_id=execution.id,
+                previous_status=previous_status,
+                workflow_status=execution.status,
+                attempt_count=execution.attempt_count,
+                resolved=False,
+                reason="The bounded post-recovery workflow attempt has already been used.",
+            )
+
+        if action_type.strip().upper() != "RETRY_WORKFLOW":
+            return RecoveryRunResult(
+                attempted=False,
+                workflow_execution_id=execution.id,
+                previous_status=previous_status,
+                workflow_status=execution.status,
+                attempt_count=execution.attempt_count,
+                resolved=False,
+                reason="No workflow rerun is modeled for this recovery action.",
+            )
+
+        if execution.status.casefold() != WorkflowStatus.FAILED.value:
+            return RecoveryRunResult(
+                attempted=False,
+                workflow_execution_id=execution.id,
+                previous_status=previous_status,
+                workflow_status=execution.status,
+                attempt_count=execution.attempt_count,
+                resolved=False,
+                reason="Workflow state is not eligible for a retry.",
+            )
+
+        now = datetime.now(timezone.utc)
+        execution.attempt_count += 1
+        execution.recovery_attempt_count += 1
+        execution.completed_at = now
+        execution.updated_at = now
+        if execution.scenario == FailureScenario.INVENTORY_TIMEOUT.value:
+            execution.status = WorkflowStatus.SUCCEEDED.value
+            execution.last_error = None
+            resolved = True
+            reason = "The simulated inventory timeout cleared on the bounded retry."
+        else:
+            execution.status = WorkflowStatus.FAILED.value
+            resolved = False
+            reason = "The simulated workflow remained failed after the bounded retry."
+
+        self.session.add(
+            AuditEntryRow(
+                incident_id=incident_id,
+                event_type="workflow.recovery_attempt",
+                actor="simulator",
+                details=reason,
+                event_data={
+                    "workflow_execution_id": execution.id,
+                    "scenario": execution.scenario,
+                    "action_type": action_type.strip().upper(),
+                    "previous_status": previous_status,
+                    "new_status": execution.status,
+                    "attempt_count": execution.attempt_count,
+                    "resolved": resolved,
+                    "simulated": True,
+                },
+                created_at=now,
+            )
+        )
+        try:
+            self.session.commit()
+            self.session.refresh(execution)
+        except Exception:
+            self.session.rollback()
+            raise
+
+        return RecoveryRunResult(
+            attempted=True,
+            workflow_execution_id=execution.id,
+            previous_status=previous_status,
+            workflow_status=execution.status,
+            attempt_count=execution.attempt_count,
+            resolved=resolved,
+            reason=reason,
         )

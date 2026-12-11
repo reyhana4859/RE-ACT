@@ -19,7 +19,7 @@ from app.schemas.diagnosis import (
     InvestigationLog,
     RecoveryAttemptContext,
 )
-from app.schemas.entities import RiskLevel, SafetyDecision
+from app.schemas.entities import RecoveryActionEvaluation, RiskLevel, SafetyDecision
 from app.services.gemini_diagnosis import (
     GeminiDiagnosisError,
     GeminiDiagnosisService,
@@ -55,6 +55,67 @@ class IncidentInvestigator:
         if incident is None:
             raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' was not found.")
 
+        content, provider = self._generate_diagnosis(session, incident)
+
+        # This goes through Phase 3 policy, but Phase 4 is diagnosis-only: no action is run.
+        safety_evaluation = RecoveryActionService(
+            session,
+            limits=self.recovery_limits,
+        ).evaluate(
+            incident_id,
+            content.recommended_action,
+            execute_allowed=False,
+        )
+        policy_action = safety_evaluation.recovery_action
+        diagnosis = self._build_diagnosis(
+            incident_id=incident_id,
+            content=content,
+            provider=provider,
+            requires_human_review=(
+                content.requires_human_review
+                or policy_action.risk_level is not RiskLevel.LOW
+                or policy_action.decision is not SafetyDecision.ALLOWED
+                or content.confidence_score < 70
+            ),
+        )
+        self._persist_diagnosis(session, diagnosis, safety_evaluation)
+
+        return DiagnosisResponse(
+            diagnosis=diagnosis,
+            recommendation_safety=safety_evaluation,
+        )
+
+    def diagnose_for_orchestration(
+        self,
+        session: Session,
+        incident_id: str,
+    ) -> IncidentDiagnosis:
+        """Persist a diagnosis without creating a second Phase 3 policy proposal.
+
+        The orchestrator passes the selected action to Phase 5, where the safety
+        policy is evaluated immediately before recovery instead.
+        """
+        incident = session.get(IncidentRow, incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' was not found.")
+
+        content, provider = self._generate_diagnosis(session, incident)
+        diagnosis = self._build_diagnosis(
+            incident_id=incident_id,
+            content=content,
+            provider=provider,
+            requires_human_review=(
+                content.requires_human_review or content.confidence_score < 70
+            ),
+        )
+        self._persist_diagnosis(session, diagnosis)
+        return diagnosis
+
+    def _generate_diagnosis(
+        self,
+        session: Session,
+        incident: IncidentRow,
+    ) -> tuple[DiagnosisContent, DiagnosisProvider]:
         context = self._collect_context(session, incident)
         provider = DiagnosisProvider.GEMINI
         try:
@@ -67,64 +128,72 @@ class IncidentInvestigator:
                 self._fallback_reason(exc),
             )
             content = self.fallback.diagnose(context)
+        return content, provider
 
-        # This goes through Phase 3 policy, but Phase 4 is diagnosis-only: no action is run.
-        safety_evaluation = RecoveryActionService(
-            session,
-            limits=self.recovery_limits,
-        ).evaluate(
-            incident_id,
-            content.recommended_action,
-            execute_allowed=False,
-        )
-        policy_action = safety_evaluation.recovery_action
+    @staticmethod
+    def _build_diagnosis(
+        *,
+        incident_id: str,
+        content: DiagnosisContent,
+        provider: DiagnosisProvider,
+        requires_human_review: bool,
+    ) -> IncidentDiagnosis:
         diagnosis_data = content.model_dump()
-        diagnosis_data["requires_human_review"] = (
-            content.requires_human_review
-            or policy_action.risk_level is not RiskLevel.LOW
-            or policy_action.decision is not SafetyDecision.ALLOWED
-            or content.confidence_score < 70
-        )
-        diagnosis = IncidentDiagnosis(
+        diagnosis_data["requires_human_review"] = requires_human_review
+        return IncidentDiagnosis(
             incident_id=incident_id,
             provider=provider,
             diagnosed_at=datetime.now(timezone.utc),
             **diagnosis_data,
         )
 
-        # The policy service commits its safety record. Refresh before saving the diagnosis.
-        incident = session.get(IncidentRow, incident_id)
+    @staticmethod
+    def _persist_diagnosis(
+        session: Session,
+        diagnosis: IncidentDiagnosis,
+        safety_evaluation: RecoveryActionEvaluation | None = None,
+    ) -> None:
+        incident = session.get(IncidentRow, diagnosis.incident_id)
+        if incident is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Incident '{diagnosis.incident_id}' was not found.",
+            )
+
         incident.diagnosis = diagnosis.model_dump(mode="json")
-        now = diagnosis.diagnosed_at
-        session.add(
-            AuditEntryRow(
-                incident_id=incident_id,
-                event_type="incident.diagnosed",
-                actor="investigator",
-                details=f"Diagnosis recorded using {provider.value}.",
-                event_data={
-                    "provider": provider.value,
-                    "failure_category": diagnosis.failure_category.value,
-                    "confidence_score": diagnosis.confidence_score,
-                    "recommended_action": diagnosis.recommended_action,
+        event_data = {
+            "provider": diagnosis.provider.value,
+            "failure_category": diagnosis.failure_category.value,
+            "confidence_score": diagnosis.confidence_score,
+            "recommended_action": diagnosis.recommended_action,
+            "requires_human_review": diagnosis.requires_human_review,
+            "diagnosed_at": diagnosis.diagnosed_at.isoformat(),
+            "simulated_context": True,
+        }
+        if safety_evaluation is not None:
+            policy_action = safety_evaluation.recovery_action
+            event_data.update(
+                {
                     "safety_decision": policy_action.decision.value,
                     "recovery_action_id": policy_action.id,
                     "approval_id": (
                         safety_evaluation.approval.id if safety_evaluation.approval else None
                     ),
-                    "diagnosed_at": now.isoformat(),
-                    "simulated_context": True,
-                },
-                created_at=now,
+                }
+            )
+
+        session.add(
+            AuditEntryRow(
+                incident_id=diagnosis.incident_id,
+                event_type="incident.diagnosed",
+                actor="investigator",
+                details=f"Diagnosis recorded using {diagnosis.provider.value}.",
+                event_data=event_data,
+                created_at=diagnosis.diagnosed_at,
             )
         )
         session.commit()
         session.refresh(incident)
-
-        return DiagnosisResponse(
-            diagnosis=diagnosis,
-            recommendation_safety=safety_evaluation,
-        )
 
     @staticmethod
     def _collect_context(session: Session, incident: IncidentRow) -> InvestigationContext:

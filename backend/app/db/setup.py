@@ -3,7 +3,15 @@
 from sqlalchemy import Engine
 
 from app.db.base import Base
-from app.models import Approval, AuditEntry, Incident, RecoveryAction, Workflow  # noqa: F401
+from app.models import (
+    Approval,
+    AuditEntry,
+    Incident,
+    OrchestrationExecution,
+    RecoveryAction,
+    Workflow,
+    WorkflowExecution,
+)  # noqa: F401
 
 # SQLite's CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
 # These small additive migrations keep databases created during Phase 1 usable.

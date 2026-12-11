@@ -5,12 +5,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import Engine
 
-from app.api.routes import approvals, diagnosis, health, incidents, recovery_actions, safety_audit, workflows
+from app.api.routes import approvals, diagnosis, health, incidents, orchestrator, recovery_actions, safety_audit, workflows
 from app.core.config import settings
 from app.db.session import engine
 from app.db.setup import initialize_database
 from app.core.errors import register_exception_handlers
-from app.models import AuditEntry, Incident, RecoveryAction, Workflow  # noqa: F401
+from app.models import (
+    AuditEntry,
+    Incident,
+    OrchestrationExecution,
+    RecoveryAction,
+    Workflow,
+    WorkflowExecution,
+)  # noqa: F401
 from app.services.recovery_service import configured_limits
 from app.services.safety_policy import RecoveryLimits
 from app.services.gemini_diagnosis import GeminiDiagnosisService
@@ -48,6 +55,7 @@ def create_app(
     application.include_router(approvals.router, tags=["approvals"])
     application.include_router(safety_audit.router, tags=["safety audit"])
     application.include_router(diagnosis.router, tags=["diagnosis"])
+    application.include_router(orchestrator.router, tags=["orchestration"])
 
     @application.get("/", tags=["root"])
     def root() -> dict[str, str]:

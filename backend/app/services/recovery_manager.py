@@ -6,10 +6,11 @@ from typing import Any
 from app.models.audit_entry import AuditEntry
 from app.models.incident import Incident
 from app.models.recovery_action import RecoveryAction
-from app.schemas.entities import RecoveryActionStatus
+from app.schemas.entities import RecoveryActionEvaluation, RecoveryActionStatus
 from app.services.input_correction_tool import InputCorrectionTool
 from app.services.recovery_service import RecoveryActionService, simulate_action
 from app.services.retry_tool import RetryTool
+from app.services.safety_policy import RecoveryLimits
 from app.services.service_timeout_tool import ServiceTimeoutTool
 from app.services.workflow_reset_tool import WorkflowResetTool
 
@@ -36,13 +37,14 @@ class RecoveryManager:
         self,
         session,
         *,
+        limits: RecoveryLimits | None = None,
         retry_tool: RetryTool | None = None,
         timeout_tool: ServiceTimeoutTool | None = None,
         input_correction_tool: InputCorrectionTool | None = None,
         workflow_reset_tool: WorkflowResetTool | None = None,
     ):
         self.session = session
-        self.recovery_service = RecoveryActionService(session)
+        self.recovery_service = RecoveryActionService(session, limits=limits)
         self.retry_tool = retry_tool or RetryTool()
         self.timeout_tool = timeout_tool or ServiceTimeoutTool()
         self.input_correction_tool = input_correction_tool or InputCorrectionTool()
@@ -54,6 +56,7 @@ class RecoveryManager:
         *,
         input_data: dict[str, Any] | None = None,
         workflow_state: dict[str, Any] | None = None,
+        evaluation: RecoveryActionEvaluation | None = None,
     ) -> dict[str, Any]:
         diagnosis = incident.diagnosis or {}
         raw_category = diagnosis.get("failure_category") or diagnosis.get("category", "")
@@ -83,11 +86,19 @@ class RecoveryManager:
             )
 
         # Run the safety policy before any recovery tool.
-        evaluation = self.recovery_service.evaluate(
-            incident.id,
-            action_type,
-            execute_allowed=False,
-        )
+        if evaluation is None:
+            evaluation = self.recovery_service.evaluate(
+                incident.id,
+                action_type,
+                execute_allowed=False,
+            )
+        elif evaluation.recovery_action.action_type != action_type:
+            return self._escalated(
+                incident,
+                "Diagnosis safety evaluation does not match the selected recovery action.",
+                action_type=action_type,
+                decision=evaluation.recovery_action.decision.value,
+            )
         action_data = evaluation.recovery_action
         action = self.session.get(RecoveryAction, action_data.id)
 
@@ -103,21 +114,11 @@ class RecoveryManager:
         if action.decision == "BLOCKED":
             return {
                 "incident_id": incident.id,
+                "recovery_action_id": action.id,
                 "action_type": action_type,
                 "status": action.status,
                 "decision": action.decision,
                 "reason": action.reason,
-                "escalation_required": True,
-                "approval": approval,
-            }
-
-        if diagnosis.get("requires_human_review", False):
-            return {
-                "incident_id": incident.id,
-                "action_type": action_type,
-                "status": action.status,
-                "decision": action.decision,
-                "reason": "Diagnosis requires human review.",
                 "escalation_required": True,
                 "approval": approval,
             }
@@ -137,6 +138,7 @@ class RecoveryManager:
             self._audit_preview(
                 incident,
                 action_type,
+                recovery_action_id=action.id,
                 details="Input correction preview generated; input was not modified.",
                 event_data={
                     "tool": "input_correction",
@@ -165,6 +167,7 @@ class RecoveryManager:
             self._audit_preview(
                 incident,
                 action_type,
+                recovery_action_id=action.id,
                 details="Workflow reset preview generated; workflow state was not modified.",
                 event_data={
                     "tool": "workflow_reset",
@@ -180,10 +183,23 @@ class RecoveryManager:
             )
             return self._preview_response(action, approval, preview)
 
+        if diagnosis.get("requires_human_review", False):
+            return {
+                "incident_id": incident.id,
+                "recovery_action_id": action.id,
+                "action_type": action_type,
+                "status": action.status,
+                "decision": action.decision,
+                "reason": "Diagnosis requires human review.",
+                "escalation_required": True,
+                "approval": approval,
+            }
+
         # Never execute an action that is blocked or awaiting approval.
         if action.decision != "ALLOWED":
             return {
                 "incident_id": incident.id,
+                "recovery_action_id": action.id,
                 "action_type": action_type,
                 "status": action.status,
                 "decision": action.decision,
@@ -249,6 +265,7 @@ class RecoveryManager:
                 actor="recovery-manager",
                 details=result,
                 event_data={
+                    "recovery_action_id": action.id,
                     "action_type": action_type,
                     "attempts": attempts,
                     "previous_status": previous_status,
@@ -265,6 +282,7 @@ class RecoveryManager:
 
         return {
             "incident_id": incident.id,
+            "recovery_action_id": action.id,
             "action_type": action_type,
             "status": action.status,
             "attempts": attempts,
@@ -278,10 +296,12 @@ class RecoveryManager:
         incident: Incident,
         action_type: str,
         *,
+        recovery_action_id: str,
         details: str,
         event_data: dict[str, Any],
     ) -> None:
         event_data["action_type"] = action_type
+        event_data["recovery_action_id"] = recovery_action_id
         self.session.add(
             AuditEntry(
                 incident_id=incident.id,
@@ -302,6 +322,7 @@ class RecoveryManager:
     ) -> dict[str, Any]:
         return {
             "incident_id": action.incident_id,
+            "recovery_action_id": action.id,
             "action_type": action.action_type,
             "status": action.status,
             "decision": action.decision,
