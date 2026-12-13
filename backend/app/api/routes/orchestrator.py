@@ -29,6 +29,14 @@ def _service(request: Request, session: Session) -> IncidentOrchestrator:
     "/incidents/{incident_id}/execute",
     response_model=OrchestrationResponse,
     summary="Run the incident lifecycle with safe recovery and verification",
+    responses={
+        202: {
+            "model": OrchestrationResponse,
+            "description": "Orchestration is escalated or waiting for human approval.",
+        },
+        404: {"description": "The incident was not found."},
+        409: {"description": "An execution already exists or approval cannot be resumed."},
+    },
 )
 def execute_orchestration(
     incident_id: str,
@@ -47,6 +55,7 @@ def execute_orchestration(
     "/incidents/{incident_id}/status",
     response_model=OrchestrationResponse,
     summary="Get the latest orchestration status",
+    responses={404: {"description": "No orchestration execution exists for this incident."}},
 )
 def get_orchestration_status(
     incident_id: str,
@@ -60,6 +69,7 @@ def get_orchestration_status(
     "/incidents/{incident_id}/history",
     response_model=OrchestrationHistoryResponse,
     summary="Get persisted orchestration stage history",
+    responses={404: {"description": "No orchestration execution exists for this incident."}},
 )
 def get_orchestration_history(
     incident_id: str,
