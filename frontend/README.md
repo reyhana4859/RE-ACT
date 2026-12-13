@@ -25,7 +25,10 @@ Open `http://localhost:3000`. API calls use the Next.js same-origin proxy and de
 
 ```powershell
 npm run lint
+npm test
 npm run build
 ```
+
+Frontend component tests use Vitest, Testing Library, and jsdom. Backend responses are mocked in these tests; browser checks can be run against the local simulated API.
 
 The dashboard includes incident overview and details, orchestration status/history, simulated workflow scenarios, pending human approvals, and safety audit history. Recovery actions remain simulated and governed by the existing backend safety service.

@@ -25,6 +25,10 @@ class RuleBasedDiagnosisEngine:
 
         category = self._classify(searchable)
         action, root_cause, why, confidence = self._diagnosis_for(category)
+        # A repeated-failure incident supports retry under the safety allowlist;
+        # a simulated service restart is not approved for that scenario.
+        if category is FailureCategory.DEPENDENCY_FAILURE and context.incident_type == "repeated_failure":
+            action = "RETRY_WORKFLOW"
         evidence = [
             log.message
             for log in context.workflow_logs
@@ -39,9 +43,11 @@ class RuleBasedDiagnosisEngine:
             )
         requires_review = category in {
             FailureCategory.AUTHENTICATION,
-            FailureCategory.DEPENDENCY_FAILURE,
             FailureCategory.UNKNOWN,
-        } or action in {
+        } or (
+            category is FailureCategory.DEPENDENCY_FAILURE
+            and context.incident_type != "repeated_failure"
+        ) or action in {
             "RESTART_SIMULATED_SERVICE",
             "RESET_SIMULATED_CONNECTION",
             "SKIP_INVALID_RECORD",
@@ -73,8 +79,6 @@ class RuleBasedDiagnosisEngine:
             for pattern in ("invalid input", "validation", "invalid_data", "quantity", "schema error", "422")
         ):
             return FailureCategory.INVALID_DATA
-        if any(pattern in text for pattern in ("timeout", "timed out", "deadline exceeded")):
-            return FailureCategory.TIMEOUT
         if any(
             pattern in text
             for pattern in (
@@ -83,10 +87,11 @@ class RuleBasedDiagnosisEngine:
                 "service unavailable",
                 "repeated_failure",
                 "simulatedworkflowerror",
-                "workflow.attempt_failed",
             )
         ):
             return FailureCategory.DEPENDENCY_FAILURE
+        if any(pattern in text for pattern in ("timeout", "timed out", "deadline exceeded")):
+            return FailureCategory.TIMEOUT
         return FailureCategory.UNKNOWN
 
     @staticmethod

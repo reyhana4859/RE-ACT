@@ -65,6 +65,13 @@ class RecoveryManager:
         category = LEGACY_CATEGORIES.get(category, category)
 
         action_type = RECOVERY_ACTIONS.get(category)
+        if (
+            category == "DEPENDENCY_FAILURE"
+            and incident.scenario == "repeated_failure"
+            and diagnosis.get("recommended_action") == "RETRY_WORKFLOW"
+        ):
+            # Phase 3 allowlists a bounded retry for this known simulated scenario.
+            action_type = "RETRY_WORKFLOW"
         if not action_type:
             return self._escalated(
                 incident,
@@ -152,7 +159,7 @@ class RecoveryManager:
             )
             return self._preview_response(action, approval, preview)
 
-        if category == "DEPENDENCY_FAILURE":
+        if category == "DEPENDENCY_FAILURE" and action_type != "RETRY_WORKFLOW":
             outcome = self.workflow_reset_tool.execute(workflow_state or {})
             preview = {
                 "tool": "workflow_reset",
@@ -212,7 +219,7 @@ class RecoveryManager:
             outcome = self.timeout_tool.execute(
                 lambda: simulate_action(action_type)
             )
-        elif category == "RATE_LIMIT":
+        elif category == "RATE_LIMIT" or action_type == "RETRY_WORKFLOW":
             outcome = self.retry_tool.execute(
                 lambda: simulate_action(action_type)
             )
