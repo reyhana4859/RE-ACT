@@ -71,7 +71,7 @@ python -m uvicorn app.main:app --reload
 
 Open `http://127.0.0.1:8000/health` to check the API and `http://127.0.0.1:8000/docs` for interactive documentation. SQLite creates `backend/react.db` on startup.
 
-The React/Next.js frontend will be built later.
+The React/Next.js dashboard is available in `frontend/`; setup instructions are in the Phase 8 section below.
 
 ## Phase 3: safety policy and approvals
 
@@ -265,3 +265,35 @@ Invoke-RestMethod "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/hist
 Runs awaiting approval return HTTP 202 with an approval ID. Approve through the existing /approvals/{approval_id}/approve endpoint, then call execute again to resume verification without repeating diagnosis or recovery.
 
 The endpoints are local simulation only. They do not contact production workflows or services.
+
+## Phase 8: React operations dashboard
+
+The Next.js dashboard in `frontend/` uses the existing FastAPI API through a same-origin proxy. It provides an incident overview and filters, incident diagnosis and orchestration history, a simulated scenario runner, a human approval queue, and a safety audit view. Approval and recovery behavior continues to use the backend safety service.
+
+### Run the dashboard (PowerShell)
+
+Start the backend in one terminal from the repository root:
+
+```powershell
+Set-Location backend
+python -m uvicorn app.main:app --reload
+```
+
+Start the frontend in a second terminal from the repository root:
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3000`. The frontend proxies API requests to `http://127.0.0.1:8000` by default. To use another backend address, set `REACT_API_URL` before starting Next.js, for example `$env:REACT_API_URL = 'http://127.0.0.1:8001'`.
+
+Run frontend checks from `frontend/`:
+
+```powershell
+npm run lint
+npm run build
+```
+
+The dashboard and backend recovery flows are local simulations. The frontend package currently has lint and production-build checks; its API behavior is verified through the existing backend tests and manual dashboard scenarios.
