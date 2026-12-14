@@ -81,6 +81,19 @@ export default function IncidentsDashboard() {
     escalated: boolean;
   } | null>(null);
   const [runFailure, setRunFailure] = useState<{ message: string; incidentId?: string } | null>(null);
+  const [activityMonths, setActivityMonths] = useState<{ key: string; label: string }[]>([]);
+
+  useEffect(() => {
+    const now = new Date();
+    const months = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date(now.getFullYear(), now.getMonth() - (5 - index), 1);
+      return {
+        key: `${date.getFullYear()}-${date.getMonth()}`,
+        label: date.toLocaleDateString("en", { month: "short" }),
+      };
+    });
+    setActivityMonths(months);
+  }, []);
 
   const loadIncidents = useCallback(() => getIncidents(filter), [filter]);
 
@@ -167,12 +180,6 @@ export default function IncidentsDashboard() {
     low: incidents.filter((item) => item.severity === "low").length,
   };
   const maxSeverityCount = Math.max(1, ...Object.values(severityCounts));
-  const activityMonths = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date();
-    date.setDate(1);
-    date.setMonth(date.getMonth() - (5 - index));
-    return { key: `${date.getFullYear()}-${date.getMonth()}`, label: date.toLocaleDateString("en", { month: "short" }) };
-  });
   const activityCounts = activityMonths.map((month) => ({
     ...month,
     count: incidents.filter((item) => {
