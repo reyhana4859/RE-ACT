@@ -160,6 +160,27 @@ export default function IncidentsDashboard() {
   const urgentCount = incidents.filter(
     (item) => item.severity === "high" || item.severity === "critical",
   ).length;
+  const severityCounts = {
+    critical: incidents.filter((item) => item.severity === "critical").length,
+    high: incidents.filter((item) => item.severity === "high").length,
+    medium: incidents.filter((item) => item.severity === "medium").length,
+    low: incidents.filter((item) => item.severity === "low").length,
+  };
+  const maxSeverityCount = Math.max(1, ...Object.values(severityCounts));
+  const activityMonths = Array.from({ length: 6 }, (_, index) => {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - (5 - index));
+    return { key: `${date.getFullYear()}-${date.getMonth()}`, label: date.toLocaleDateString("en", { month: "short" }) };
+  });
+  const activityCounts = activityMonths.map((month) => ({
+    ...month,
+    count: incidents.filter((item) => {
+      const created = new Date(item.created_at);
+      return !Number.isNaN(created.getTime()) && `${created.getFullYear()}-${created.getMonth()}` === month.key;
+    }).length,
+  }));
+  const maxActivityCount = Math.max(1, ...activityCounts.map((month) => month.count));
 
   return (
     <div className="dashboard-shell">
@@ -306,6 +327,46 @@ export default function IncidentsDashboard() {
               <div className="stat-card-top"><span>High severity in latest results</span><span className="stat-icon">!</span></div>
               <strong>{data ? urgentCount : "—"}</strong>
               <small>High or critical severity</small>
+            </article>
+          </section>
+
+          <section className="analytics-grid" aria-label="Incident analytics">
+            <article className="panel analytics-panel">
+              <div className="panel-heading">
+                <div><h2>Incident activity</h2><p>Incidents created in the last six months · latest loaded results</p></div>
+                <span className="chart-period">6 MONTHS</span>
+              </div>
+              <div className="activity-chart" role="img" aria-label={activityCounts.map((month) => `${month.label}: ${month.count} incidents`).join(", ")}>
+                {activityCounts.map((month) => (
+                  <div className="activity-column" key={month.key}>
+                    <span className="activity-value">{month.count || ""}</span>
+                    <div className="activity-track"><span className="activity-bar" style={{ height: `${Math.max(5, (month.count / maxActivityCount) * 100)}%` }} /></div>
+                    <span className="activity-label">{month.label}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="chart-footnote">Based on the incidents currently loaded from the API. Empty months show zero activity.</div>
+            </article>
+            <article className="panel analytics-panel severity-panel">
+              <div className="panel-heading">
+                <div><h2>Severity distribution</h2><p>Breakdown of loaded incidents</p></div>
+                <span className="chart-period">LIVE DATA</span>
+              </div>
+              <div className="severity-content">
+                <div className="severity-ring" style={{ background: `conic-gradient(#fb7185 0% ${incidents.length ? severityCounts.critical / incidents.length * 100 : 0}%, #f5a65b ${incidents.length ? severityCounts.critical / incidents.length * 100 : 0}% ${incidents.length ? (severityCounts.critical + severityCounts.high) / incidents.length * 100 : 0}%, #8b83ff ${incidents.length ? (severityCounts.critical + severityCounts.high) / incidents.length * 100 : 0}% ${incidents.length ? (severityCounts.critical + severityCounts.high + severityCounts.medium) / incidents.length * 100 : 0}%, #36c9b3 ${incidents.length ? (severityCounts.critical + severityCounts.high + severityCounts.medium) / incidents.length * 100 : 0}% 100%)` }}>
+                  <div><strong>{data?.total ?? "—"}</strong><span>INCIDENTS</span></div>
+                </div>
+                <div className="severity-legend">
+                  {(["critical", "high", "medium", "low"] as const).map((level) => (
+                    <div className="severity-legend-row" key={level}>
+                      <span className={`severity-dot severity-dot--${level}`} />
+                      <span>{level}</span><strong>{data ? severityCounts[level] : "—"}</strong>
+                      <div className="severity-meter"><span style={{ width: `${(severityCounts[level] / maxSeverityCount) * 100}%` }} /></div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="chart-footnote">Severity counts reflect the current status filter and loaded page.</div>
             </article>
           </section>
 
