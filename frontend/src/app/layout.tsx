@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RE:ACT | Operations dashboard",
-  description: "Monitor simulated incidents and their recovery lifecycle.",
+  title: "RE:ACT | Autonomous Recovery Intelligence",
+  description: "A real-time command centre for incident intelligence, safe recovery and orchestration.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
