@@ -78,13 +78,6 @@ class RecoveryManager:
                 "No supported automatic recovery for this diagnosis.",
             )
 
-        if category == "INVALID_DATA" and input_data is None:
-            return self._escalated(
-                incident,
-                "Input data is required to preview a correction.",
-                action_type=action_type,
-            )
-
         if category == "DEPENDENCY_FAILURE" and workflow_state is None:
             return self._escalated(
                 incident,
@@ -126,6 +119,21 @@ class RecoveryManager:
                 "status": action.status,
                 "decision": action.decision,
                 "reason": action.reason,
+                "escalation_required": True,
+                "approval": approval,
+            }
+
+        if category == "INVALID_DATA" and input_data is None:
+            return {
+                "incident_id": incident.id,
+                "recovery_action_id": action.id,
+                "action_type": action_type,
+                "status": action.status,
+                "decision": action.decision,
+                "reason": (
+                    "Input data was not supplied, so no correction preview was generated. "
+                    "Human review is required before the simulated invalid record can be skipped."
+                ),
                 "escalation_required": True,
                 "approval": approval,
             }
