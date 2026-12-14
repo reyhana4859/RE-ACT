@@ -1,7 +1,5 @@
 """Deterministic, offline diagnosis for known workflow failure patterns."""
 
-import json
-
 from app.schemas.diagnosis import DiagnosisContent, FailureCategory, InvestigationContext
 
 
@@ -19,7 +17,6 @@ class RuleBasedDiagnosisEngine:
                 *context.error_messages,
                 *(log.event_type for log in context.workflow_logs),
                 *(log.message for log in context.workflow_logs),
-                *(json.dumps(log.data, ensure_ascii=True) for log in context.workflow_logs),
             ]
         ).lower()
 

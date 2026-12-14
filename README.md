@@ -1,285 +1,182 @@
 # RE:ACT — Self-Healing AI Operations
 
-Initial backend foundation for the RE:ACT hackathon project. Failures and recovery actions are simulated; the project does not connect to production systems.
+**Detect simulated workflow failures, explain likely causes, and safely verify recovery.**
 
-## Foundation
+RE:ACT is a hackathon MVP for AI-assisted operations. It combines a deterministic incident workflow with optional Gemini diagnosis, explicit recovery policy checks, human approvals for medium-risk actions, and persisted post-recovery verification. All workflow and recovery effects are simulated locally.
 
-- FastAPI application with `GET /health` and interactive API docs.
-- SQLite database setup with Incident, Workflow, AuditEntry, and RecoveryAction entities.
-- Pydantic models for API representations.
-- Modular application, database, model, schema, and error-handling packages.
+> **Scope:** This project is for demos and development. It is not production-ready and does not connect to real production services.
 
-## Phase 2: workflow simulation
+## Problem
 
-The simulator creates local, deterministic examples only. It does not connect to production systems, use an LLM, or perform recovery actions.
+Operational teams often have to connect noisy failure signals to a useful diagnosis, a safe action, and evidence that the action worked. A recommendation alone is not proof of recovery, and an automated action without policy checks or review can create more risk.
 
-- `backend/app/main.py` builds the FastAPI application and registers route modules.
-- `backend/app/api/routes/workflows.py` exposes the simulated workflow endpoint.
-- `backend/app/api/routes/incidents.py` lists incidents and retrieves one incident with its audit trail.
-- `backend/app/services/workflow_simulator.py` generates the three simulated failures and stores incidents/audit events.
-- `backend/app/schemas/` defines validated Pydantic models for incidents, workflows, audit entries, recovery actions, and diagnoses.
-- `backend/app/db/setup.py` creates tables and adds Phase 2 columns to an existing Phase 1 SQLite database.
-- `backend/tests/test_workflow_simulation.py` tests all scenarios, validation, incident reads, health, and migration.
+## Proposed solution
 
-### Run and test (PowerShell)
+RE:ACT models that incident lifecycle in a local sandbox. A simulated workflow failure creates an incident and audit entries. A diagnosis engine proposes a likely cause and an allowlisted recovery action. The safety policy either permits a low-risk simulation, requires a person to approve a medium-risk simulation, or blocks the proposal. A separate workflow attempt is persisted and checked before an incident can be marked resolved.
 
-From the repository root:
+## Objectives
+
+- Demonstrate an end-to-end incident lifecycle with repeatable simulated scenarios.
+- Keep AI limited to structured diagnosis; application code makes safety and execution decisions.
+- Require explicit approval for medium-risk recovery actions.
+- Verify recovery against persisted workflow state.
+- Keep an audit trail for incident, diagnosis, policy, approval, execution, and orchestration events.
+- Run the demo without Gemini or any production service.
+
+## Key features
+
+- FastAPI endpoints for health, workflow simulation, incidents, diagnosis, recovery, approvals, safety audit, and orchestration.
+- SQLite persistence for incidents, workflow runs, recovery actions, approvals, audit entries, and orchestration stages.
+- Optional Gemini structured diagnosis with a deterministic offline fallback.
+- Explicit recovery allowlist, per-incident retry and action limits, and a cooldown.
+- Human approval queue for medium-risk actions; unknown, destructive, and high-risk actions are blocked.
+- Next.js dashboard for incident monitoring, incident details, approval decisions, and safety audit history.
+- Backend and frontend tests, including the Phase 9 lifecycle validation suite.
+
+## System architecture
+
+```mermaid
+flowchart LR
+    UI[Next.js dashboard] -->|same-origin API proxy| API[FastAPI]
+    API --> SIM[Workflow simulator]
+    API --> ORCH[Incident orchestrator]
+    ORCH --> INV[Incident investigator]
+    INV -->|optional sanitized context| GEM[Gemini]
+    INV -->|missing, invalid, or unavailable Gemini| RULE[Rule-based diagnosis]
+    ORCH --> REC[Recovery manager]
+    REC --> POLICY[Safety policy and allowlist]
+    POLICY -->|LOW and allowed| TOOLS[Local simulated recovery tools]
+    POLICY -->|MEDIUM| APPROVAL[Human approval API]
+    POLICY -->|blocked| AUDIT[Audit trail]
+    APPROVAL --> TOOLS
+    TOOLS --> VERIFY[Persisted workflow verification]
+    VERIFY --> DB[(SQLite)]
+    SIM --> DB
+    ORCH --> DB
+    API --> DB
+    VERIFY -->|verified only| RESOLVED[Incident resolved]
+```
+
+The UI talks to FastAPI through a Next.js rewrite at /api/backend. The backend is the authority for diagnosis, policy decisions, approvals, simulated recovery, and incident status. Gemini is optional and is never given action-execution tools.
+
+## Technology stack
+
+| Area | Technology |
+| --- | --- |
+| API | Python, FastAPI, Pydantic |
+| Persistence | SQLAlchemy and SQLite |
+| Optional diagnosis provider | Google GenAI SDK (Gemini) |
+| Offline diagnosis | Deterministic Python rule engine |
+| Dashboard | Next.js, React, TypeScript, Tailwind CSS |
+| Checks | pytest, Vitest, ESLint, Next.js production build |
+
+## Agent workflow
+
+The application uses a deterministic orchestration service around the diagnosis engine:
+
+1. Detect an eligible failure from persisted workflow and audit records.
+2. Create or load the incident and collect bounded, sanitized evidence.
+3. Ask Gemini for a structured diagnosis when configured; otherwise use the rule-based fallback.
+4. Select the diagnosis recommendation and submit it to the safety policy.
+5. Block unsafe or incompatible proposals, queue medium-risk actions for human approval, or allow eligible low-risk simulation.
+6. Execute only local simulated recovery behavior.
+7. Persist a separate workflow attempt and verify its stored state and recovery audit.
+8. Resolve the incident only when verification succeeds; persist stage and audit records throughout.
+
+The one-request workflow endpoint and the existing-incident orchestrator expose related versions of this lifecycle. See [docs/workflow.md](docs/workflow.md).
+
+## Safety and approval mechanism
+
+The only allowlisted actions are:
+
+- LOW: RETRY_WORKFLOW for inventory_timeout and repeated_failure.
+- MEDIUM: RESTART_SIMULATED_SERVICE and RESET_SIMULATED_CONNECTION for inventory_timeout; SKIP_INVALID_RECORD for invalid_input.
+
+Medium-risk actions wait for a one-time approval decision. Unknown, destructive, and HIGH-risk actions are blocked. The policy also enforces retry limits, an accepted-action limit, and a cooldown. An action result does not resolve an incident by itself: persisted post-recovery verification is required.
+
+The approval API records an actor name supplied by the caller; this local MVP does not authenticate approver identity. Do not expose the development API to untrusted users. More detail is in [docs/safety.md](docs/safety.md).
+
+## Folder structure
+
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── api/routes/       # FastAPI route modules
+│   │   ├── core/             # Settings and API error handling
+│   │   ├── db/               # SQLAlchemy setup and SQLite migrations
+│   │   ├── models/           # Persisted entities
+│   │   ├── schemas/          # Pydantic request and response models
+│   │   └── services/         # Diagnosis, safety, orchestration, recovery, verification
+│   ├── tests/                # Backend unit, lifecycle, safety, and API tests
+│   └── .env.example          # Placeholder-only local configuration
+├── frontend/
+│   ├── src/app/              # Next.js pages and styles
+│   ├── src/components/       # Incident, approval, and audit dashboards
+│   ├── src/lib/api.ts        # Typed backend client
+│   └── test/                 # Vitest setup
+├── docs/
+│   ├── architecture.md
+│   ├── workflow.md
+│   ├── safety.md
+│   ├── api.md
+│   ├── demo-guide.md
+│   └── screenshots/
+├── requirements.txt
+└── README.md
+```
+
+## Installation
+
+### Prerequisites
+
+- Python 3.11 or newer.
+- Node.js 22.x LTS and npm (the production build was verified on Node 22.24.0).
+- Git.
+
+Clone the repository, then from its root:
 
 ```powershell
 py -3.11 -m venv backend/.venv
 backend/.venv/Scripts/Activate.ps1
-python -m pip install -r requirements.txt
-Set-Location backend
-python -m uvicorn app.main:app --reload
-```
-
-In another terminal, from `backend/`, run `python -m pytest -q`. Tests use an isolated in-memory SQLite database.
-
-### API examples
-
-Simulate an inventory timeout:
-
-```powershell
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/workflows/simulate -ContentType 'application/json' -Body '{"scenario":"inventory_timeout"}'
-```
-
-Set `scenario` to `invalid_input` or `repeated_failure` to run the other simulated failures. The response includes the workflow status and attempt count, the new open incident with diagnosis, and audit events. List incidents with `GET /incidents`; retrieve one and its audit history with `GET /incidents/{incident_id}`. Invalid requests return HTTP 422 and unknown IDs return HTTP 404.
-
-Example response shape:
-
-```json
-{
-  "workflow": {"id": "<workflow-id>", "name": "inventory-sync", "status": "failed", "attempt_count": 1, "simulated": true},
-  "incident": {"id": "<incident-id>", "title": "Inventory service timeout", "severity": "high", "status": "open", "scenario": "inventory_timeout"},
-  "diagnosis": {"category": "service_timeout", "summary": "The simulated inventory workflow timed out.", "root_cause": "Inventory service did not respond.", "evidence": ["timeout"], "recommended_action": "Check the simulated dependency before retrying.", "confidence": 0.98, "simulated": true},
-  "audit_entries": [{"event_type": "workflow.started"}, {"event_type": "workflow.failed"}, {"event_type": "incident.created"}]
-}
-```
-
-## Run locally (PowerShell)
-
-From the repository root:
-
-```powershell
-py -3.11 -m venv backend/.venv
-backend/.venv/Scripts/Activate.ps1
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 Copy-Item backend/.env.example backend/.env
-Set-Location backend
-python -m uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/health` to check the API and `http://127.0.0.1:8000/docs` for interactive documentation. SQLite creates `backend/react.db` on startup.
+If the Python launcher is unavailable, use `python -m venv backend/.venv` with an installed Python 3.11+ interpreter.
 
-The React/Next.js dashboard is available in `frontend/`; setup instructions are in the Phase 8 section below.
+## Environment configuration
 
-## Phase 3: safety policy and approvals
+The backend reads environment variables from backend/.env when started with backend/ as the current directory. The checked-in example contains an empty Gemini key and safe local defaults.
 
-Every recovery proposal is passed through `backend/app/services/safety_policy.py` before any simulated action can run. The policy checks the explicit allowlist, incident scenario compatibility, destructive action markers, retry/action limits, and cooldown. `backend/app/services/recovery_service.py` records the decision, creates approval requests when needed, and performs only local simulated results after authorization.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| DATABASE_URL | sqlite:///./react.db | Local SQLite database |
+| APP_ENV | development | Application environment label |
+| MAX_RECOVERY_RETRIES | 3 | Maximum accepted retry actions per incident |
+| MAX_RECOVERY_ACTIONS_PER_INCIDENT | 5 | Maximum accepted recovery proposals per incident |
+| RECOVERY_COOLDOWN_SECONDS | 30 | Minimum interval between accepted actions |
+| GEMINI_API_KEY | empty | Optional Gemini credential; leave empty for an offline demo |
+| GEMINI_MODEL | gemini-3.8-flash | Gemini model name if a key is configured |
+| GEMINI_TIMEOUT_SECONDS | 10 | Gemini request timeout, bounded to 120 seconds |
 
-The allowlist is `RETRY_WORKFLOW`, `RESTART_SIMULATED_SERVICE`, `RESET_SIMULATED_CONNECTION`, and `SKIP_INVALID_RECORD`. `RETRY_WORKFLOW` is LOW risk and may run automatically when policy checks pass. The other allowlisted actions are MEDIUM risk and stay pending until a person approves them. Unknown, destructive, and HIGH risk actions are BLOCKED. Allowlisted actions also have incident scenario compatibility rules.
+Keep local .env files out of Git. For a no-network, no-paid-call demo, leave GEMINI_API_KEY empty; the rule-based diagnosis is used.
 
-Defaults are at most 3 retries and 5 accepted recovery proposals per incident, with a 30-second cooldown between accepted attempts. Configure `MAX_RECOVERY_RETRIES`, `MAX_RECOVERY_ACTIONS_PER_INCIDENT`, and `RECOVERY_COOLDOWN_SECONDS` in `backend/.env`. A blocked proposal is audited but does not count against the accepted action quota. A pending approval does count, preventing unbounded queued proposals.
+## Backend startup
 
-### Phase 3 API examples
-
-- `POST /incidents/{incident_id}/recovery-actions/evaluate` evaluates a proposal and either simulates a LOW-risk allowlisted action, blocks it, or creates a human approval request.
-- `GET /incidents/{incident_id}/recovery-actions` returns that incident's action history.
-- `GET /safety/audit` returns policy decisions, optionally filtered by `incident_id`.
-- `GET /approvals` lists approval requests; `status=pending` filters the queue.
-- `POST /approvals/{approval_id}/approve` and `POST /approvals/{approval_id}/reject` record a human decision.
-
-Evaluate an action for an existing incident:
-
-```powershell
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/recovery-actions/evaluate" -ContentType 'application/json' -Body '{"action_type":"RETRY_WORKFLOW"}'
-```
-
-A medium-risk action returns `decision: PENDING_APPROVAL` and an approval ID. It is not executed at that point. List pending approvals, then approve or reject one with an actor name:
-
-The evaluation response is shaped like this (identifiers and timestamps vary):
-
-```json
-{
-  "recovery_action": {
-    "action_type": "RESTART_SIMULATED_SERVICE",
-    "risk_level": "MEDIUM",
-    "decision": "PENDING_APPROVAL",
-    "status": "pending_approval",
-    "executed_at": null
-  },
-  "approval": {
-    "id": "<approval-id>",
-    "status": "pending",
-    "decided_by": null,
-    "decided_at": null
-  }
-}
-```
-
-```powershell
-Invoke-RestMethod 'http://127.0.0.1:8000/approvals?status=pending'
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/approvals/$approvalId/approve" -ContentType 'application/json' -Body '{"actor":"operator-1","note":"Reviewed simulated impact"}'
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/approvals/$approvalId/reject" -ContentType 'application/json' -Body '{"actor":"operator-1","note":"Do not proceed"}'
-```
-
-View an incident's action history and the safety decision audit:
-
-```powershell
-Invoke-RestMethod "http://127.0.0.1:8000/incidents/$incidentId/recovery-actions"
-Invoke-RestMethod "http://127.0.0.1:8000/safety/audit?incident_id=$incidentId"
-```
-
-Approval decisions are single-use. Repeating an approve/reject request returns HTTP 409. Approval and execution events are saved in the same SQLite audit table as Phase 2 events, and approvals and action decisions use additive SQLite migrations.
-
-## Phase 4: AI diagnosis engine
-
-The diagnosis API gathers the incident type/status, bounded workflow audit history, error messages, failed-service hints, and prior recovery attempts. `backend/app/services/incident_investigator.py` builds the investigation context; `log_sanitizer.py` masks common credential fields, bearer tokens, URL passwords, and email addresses before context leaves the application.
-
-`backend/app/services/gemini_diagnosis.py` uses Google's official `google-genai` Python SDK with a configurable model and request timeout. Gemini receives a Pydantic response schema and its JSON is validated again locally. The API key is loaded from `GEMINI_API_KEY`; it is never returned or included in log messages. No tools or action-execution functions are passed to the model.
-
-If the key is absent, Gemini times out, returns invalid data, or raises an API/provider error, `rule_based_diagnosis.py` classifies known signatures and creates the same validated diagnosis structure offline. The response identifies `GEMINI` or `RULE_BASED_FALLBACK`. Diagnoses are hypotheses, not verified causes.
-
-Every recommended action is submitted to the Phase 3 policy engine. This diagnosis endpoint uses policy validation with execution disabled: LOW risk recommendations are recorded as allowed but remain unexecuted; MEDIUM risk recommendations create a pending human approval; unknown, destructive, incompatible, or HIGH risk recommendations are blocked. Existing Phase 3 approval routes retain their behavior.
-
-### Gemini configuration
-
-Copy `backend/.env.example` to `backend/.env`, then set:
-
-```dotenv
-GEMINI_API_KEY=your-google-ai-studio-key
-GEMINI_MODEL=gemini-3.8-flash
-GEMINI_TIMEOUT_SECONDS=10
-```
-
-Keep `.env` local and do not commit the key. `GEMINI_MODEL` and timeout can be changed without code edits. The app continues to work when `GEMINI_API_KEY` is empty.
-
-### Diagnosis API examples
-
-Diagnose an incident (created first by `POST /workflows/simulate`):
-
-```powershell
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/diagnose"
-Invoke-RestMethod "http://127.0.0.1:8000/incidents/$incidentId/diagnosis"
-```
-
-Example `POST /incidents/{incident_id}/diagnose` response (IDs and timestamps vary):
-
-```json
-{
-  "diagnosis": {
-    "incident_id": "<incident-id>",
-    "failure_category": "TIMEOUT",
-    "root_cause": "A workflow dependency likely did not respond within its simulated timeout.",
-    "evidence": ["Simulated inventory service exceeded its configured timeout."],
-    "confidence_score": 88,
-    "recommended_action": "RETRY_WORKFLOW",
-    "explanation": "The evidence suggests a likely timeout; this is not verified truth.",
-    "requires_human_review": false,
-    "provider": "RULE_BASED_FALLBACK",
-    "diagnosed_at": "<timestamp>"
-  },
-  "recommendation_safety": {
-    "recovery_action": {
-      "action_type": "RETRY_WORKFLOW",
-      "risk_level": "LOW",
-      "decision": "ALLOWED",
-      "status": "pending",
-      "executed_at": null
-    },
-    "approval": null
-  }
-}
-```
-
-The diagnosis and `incident.diagnosed` audit event are stored in the existing `incidents.diagnosis` JSON field and `audit_entries` table. No schema migration is needed for this phase; Phase 2's diagnosis JSON column is reused. Use `GET /incidents/{incident_id}/diagnosis` to read the stored Phase 4 diagnosis. A missing or older Phase 2-only diagnosis returns HTTP 404 on that endpoint, while remaining available through `GET /incidents/{incident_id}`.
-
-### Test the backend
-
-From `backend/`, run `python -m pytest -q`. Gemini tests use mock SDK clients and do not require an API key or make billable requests. Existing Phase 1–3 API and safety tests run in the same suite.
-## Phase 5: simulated recovery
-
-`POST /incidents/{incident_id}/recover` runs the recovery manager for an incident. Recovery is simulated locally; it does not contact production services or change real workflow data.
-
-For a timeout incident:
-
-```powershell
-$simulation = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/simulate' -ContentType 'application/json' -Body '{"scenario":"inventory_timeout"}'
-$incidentId = $simulation.incident.id
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/recover" -ContentType 'application/json' -Body '{}'
-```
-
-For an invalid-input incident, provide the simulated payload to preview supported corrections:
-
-```powershell
-$simulation = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/simulate' -ContentType 'application/json' -Body '{"scenario":"invalid_input"}'
-$incidentId = $simulation.incident.id
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/incidents/$incidentId/recover" -ContentType 'application/json' -Body '{"input_data":{"sku":" sku-100 ","quantity":"2"}}'
-```
-
-Input-correction and workflow-reset previews do not modify the supplied data or state. Medium-risk actions remain pending human approval.
-
-List recovery actions with `GET /incidents/{incident_id}/recovery-actions`. To see recovery execution and preview audit events, retrieve the incident with `GET /incidents/{incident_id}`.
-
-## Phase 6: workflow orchestration
-
-`POST /workflows/orchestrate` runs the complete simulated pipeline:
-
-1. **Detect** a simulated workflow failure and create an incident.
-2. **Diagnose** the incident with the configured Gemini provider or the offline rule-based fallback.
-3. **Recover** through the Phase 5 manager and safety policy.
-4. **Verify** a separate persisted post-recovery workflow attempt; a recovery response alone does not prove resolution.
-
-Example:
-
-```powershell
-$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/orchestrate' -ContentType 'application/json' -Body '{"scenario":"inventory_timeout"}'
-$result | ConvertTo-Json -Depth 10
-```
-
-The response contains the workflow run, incident, diagnosis, recovery result, verification result, and audit entries. An incident is marked resolved only when the Phase 5 execution audit and a separate persisted post-recovery workflow attempt both confirm success.
-
-If recovery needs human approval, verification returns `AWAITING_APPROVAL` and the incident remains open. A failed or blocked recovery returns `FAILED` verification and also leaves the incident open. Input-correction and workflow-reset results are previews; they do not modify stored input or workflow state.
-
-Optional `input_data` and `workflow_state` fields can be provided for recovery previews. For example:
-
-```powershell
-$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/orchestrate' -ContentType 'application/json' -Body '{"scenario":"invalid_input","input_data":{"sku":" sku-100 ","quantity":"2"}}'
-$result.verification
-$result.recovery.tool_preview
-```
-
-For an incident that already exists, use POST /orchestrator/incidents/{incident_id}/execute. Read its saved lifecycle with GET /orchestrator/incidents/{incident_id}/status and GET /orchestrator/incidents/{incident_id}/history. The execute request may include the Phase 5 input_data and workflow_state fields. Malformed incident IDs return 422, unknown incidents return 404, and duplicate executions return 409. Stage transitions are stored in SQLite.
-
-PowerShell example for an existing incident:
-
-```powershell
-$simulation = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/workflows/simulate" -ContentType "application/json" -Body '{"scenario":"inventory_timeout"}'
-$incidentId = $simulation.incident.id
-$result = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/execute" -ContentType "application/json" -Body "{}"
-$result | ConvertTo-Json -Depth 8
-Invoke-RestMethod "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/status"
-Invoke-RestMethod "http://127.0.0.1:8000/orchestrator/incidents/$incidentId/history"
-```
-
-Runs awaiting approval return HTTP 202 with an approval ID. Approve through the existing /approvals/{approval_id}/approve endpoint, then call execute again to resume verification without repeating diagnosis or recovery.
-
-The endpoints are local simulation only. They do not contact production workflows or services.
-
-## Phase 8: React operations dashboard
-
-The Next.js dashboard in `frontend/` uses the existing FastAPI API through a same-origin proxy. It provides an incident overview and filters, incident diagnosis and orchestration history, a simulated scenario runner, a human approval queue, and a safety audit view. Approval and recovery behavior continues to use the backend safety service.
-
-### Run the dashboard (PowerShell)
-
-Start the backend in one terminal from the repository root:
+From the repository root, in a terminal:
 
 ```powershell
 Set-Location backend
 python -m uvicorn app.main:app --reload
 ```
 
-Start the frontend in a second terminal from the repository root:
+The API listens on http://127.0.0.1:8000. Check http://127.0.0.1:8000/health and open http://127.0.0.1:8000/docs for interactive OpenAPI documentation. SQLite creates backend/react.db on startup.
+
+## Frontend startup
+
+In a second terminal from the repository root:
 
 ```powershell
 Set-Location frontend
@@ -287,13 +184,74 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`. The frontend proxies API requests to `http://127.0.0.1:8000` by default. To use another backend address, set `REACT_API_URL` before starting Next.js, for example `$env:REACT_API_URL = 'http://127.0.0.1:8001'`.
-
-Run frontend checks from `frontend/`:
+Open http://localhost:3000. The frontend calls /api/backend/*, which Next.js rewrites to http://127.0.0.1:8000 by default. To change the backend address, set REACT_API_URL before starting Next.js:
 
 ```powershell
+$env:REACT_API_URL = 'http://127.0.0.1:8001'
+npm run dev
+```
+
+## API documentation overview
+
+The primary route groups are:
+
+| Routes | Purpose |
+| --- | --- |
+| GET /health | API process health |
+| POST /workflows/simulate | Create a deterministic simulated failure, incident, and initial audit events |
+| POST /workflows/orchestrate | Run the one-request detection, diagnosis, recovery, and verification flow |
+| GET /incidents and GET /incidents/{id} | List incidents or read one with audit events |
+| POST /incidents/{id}/diagnose and GET /incidents/{id}/diagnosis | Diagnose and retrieve the structured diagnosis |
+| POST /incidents/{id}/recover and /recovery-actions | Run or inspect simulated recovery |
+| GET /approvals, POST /approvals/{id}/approve, POST /approvals/{id}/reject | Review medium-risk actions |
+| GET /safety/audit | Read persisted safety policy decisions |
+| POST /orchestrator/incidents/{id}/execute | Run or resume orchestration for an existing incident |
+| GET /orchestrator/incidents/{id}/status and /history | Read saved lifecycle status and stages |
+
+See [docs/api.md](docs/api.md) or the running OpenAPI UI at /docs for parameters, request shapes, and status codes.
+
+## Example simulated failure and recovery
+
+With the backend running, use PowerShell from any directory:
+
+```powershell
+$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/workflows/orchestrate' -ContentType 'application/json' -Body '{"scenario":"inventory_timeout"}'
+$result.diagnosis.provider
+$result.recovery.status
+$result.verification.status
+$result.incident.status
+```
+
+With GEMINI_API_KEY empty, the expected path uses RULE_BASED_FALLBACK, recommends RETRY_WORKFLOW, records a local simulated retry, verifies a separate persisted attempt, and resolves the incident only if verification succeeds. See [docs/demo-guide.md](docs/demo-guide.md) for the approval-required scenario.
+
+## Testing and quality checks
+
+From the repository root:
+
+```powershell
+Set-Location backend
+python -m pytest -q
+```
+
+In another terminal, from the repository root:
+
+```powershell
+Set-Location frontend
+npm test
 npm run lint
 npm run build
 ```
 
-The dashboard and backend recovery flows are local simulations. The frontend package currently has lint and production-build checks; its API behavior is verified through the existing backend tests and manual dashboard scenarios.
+Backend tests use isolated databases and mocked diagnosis providers. They do not require a Gemini key or make paid Gemini requests. The frontend test suite uses Vitest. A Phase 9 validation report file is not included in this checkout; backend/tests/test_phase9_validation.py is the available Phase 9 validation record.
+
+## Screenshots
+
+No screenshots were included in this checkout. The views to capture for a submission are the operations overview, incident detail with diagnosis and verification, approval queue, and safety audit. Save approved captures under docs/screenshots/ and embed them here when available.
+
+## Team and contributor credits
+
+Project owner: [reyhana4859](https://github.com/reyhana4859). Code contributions are attributed in the repository's Git history. No separate hackathon team roster was included in this checkout; add the team's preferred names and links before submission.
+
+## Current limits
+
+RE:ACT is a simulated hackathon MVP. It has no production connectors, no authenticated users or approver identity, and no external action execution. The local approval endpoint requires an explicit decision but trusts the actor field supplied by its caller. Optional Gemini diagnosis is an external provider call; the demo guide keeps it disabled. Do not claim production readiness.
