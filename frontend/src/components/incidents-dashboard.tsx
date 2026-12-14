@@ -234,7 +234,7 @@ export default function IncidentsDashboard() {
       <div className="dashboard-main">
         <header className="topbar">
           <div className="breadcrumb">RE:ACT <span>/</span> Control room</div>
-          <div className="environment-tag"><span /> LOCAL ENVIRONMENT</div>
+          <div className="environment-tag"><span /> LIVE PREVIEW</div>
         </header>
 
         <main id="overview" className="page-content">
